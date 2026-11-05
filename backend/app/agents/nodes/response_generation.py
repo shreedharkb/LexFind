@@ -110,6 +110,8 @@ def response_generation_node(state: LexFindState) -> LexFindState:
         "answer":          "",
         "prompt_messages": messages,
         "llm_temperature": 0.2,
-        "llm_max_tokens":  1800,
+        # gpt-oss spends max_tokens on hidden reasoning before answering;
+        # budgets under ~2k were observed to return an empty answer.
+        "llm_max_tokens":  4096,
         "confidence_tier": state.get("confidence_tier") or ("high" if chunks else "low"),
     }

@@ -35,7 +35,7 @@ def general_chat_node(state: LexFindState) -> LexFindState:
         **state,
         "prompt_messages": messages,
         "llm_temperature": 0.3,
-        "llm_max_tokens": 1024,
+        "llm_max_tokens": 2048,
         "citations": [],
         "retrieved_chunks": [],
     }

@@ -36,7 +36,7 @@ def general_summary_node(state: LexFindState) -> LexFindState:
         **state,
         "prompt_messages":  messages,
         "llm_temperature":  0.2,
-        "llm_max_tokens":   2000,
+        "llm_max_tokens":   4096,
         "citations":        [],
         "retrieved_chunks": [],
     }

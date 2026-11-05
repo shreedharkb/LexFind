@@ -80,7 +80,9 @@ def classifier_node(state: LexFindState) -> LexFindState:
             ],
             response_format={"type": "json_object"},
             temperature=0.0,
-            max_tokens=100,
+            # gpt-oss spends max_tokens on hidden reasoning; a small budget
+            # returns empty content, which fails Groq's JSON validation.
+            max_tokens=1024,
         )
 
         raw = response.choices[0].message.content or "{}"

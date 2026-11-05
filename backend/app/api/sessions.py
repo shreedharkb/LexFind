@@ -69,7 +69,7 @@ async def _generate_session_title(question: str, answer: str) -> str:
             model=model,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
-            max_tokens=20,
+            max_tokens=256,
         )
         title = resp.choices[0].message.content or ""
         title = title.strip().strip('"').strip("'").strip(".")
@@ -265,7 +265,7 @@ async def send_message(
             if prompt_messages:
                 model   = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
                 temperature = final_state.get("llm_temperature") or 0.3
-                max_tokens  = final_state.get("llm_max_tokens")  or 1024
+                max_tokens  = final_state.get("llm_max_tokens")  or 2048
 
                 groq_client = get_async_groq_client()
                 if not groq_client:

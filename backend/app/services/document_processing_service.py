@@ -99,7 +99,7 @@ class DocumentProcessingService:
                     "role": "user",
                     "content": f"You are an expert legal analyst. Provide a brief, structured summary of the following legal document excerpt. Highlight the main topic, parties involved, and the core issue or ruling.\n\nDocument text:\n{full_text[:8000]}"
                 }],
-                temperature=0.1, max_tokens=300
+                temperature=0.1, max_tokens=1024
             )
             return response.choices[0].message.content.strip()
         except Exception as e:

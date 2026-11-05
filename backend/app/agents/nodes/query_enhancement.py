@@ -94,7 +94,9 @@ def query_enhancement_node(state: LexFindState) -> LexFindState:
             model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.0,
-            max_tokens=200,
+            # gpt-oss spends max_tokens on hidden reasoning; a small budget
+            # returns empty content, which fails Groq's JSON validation.
+            max_tokens=1024,
             response_format={"type": "json_object"},
         )
         raw = resp.choices[0].message.content or "{}"
