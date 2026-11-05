@@ -97,7 +97,7 @@ def query_enhancement_node(state: LexFindState) -> LexFindState:
             # gpt-oss spends max_tokens on hidden reasoning; without a low
             # reasoning effort and headroom the visible content comes back
             # empty and Groq's JSON validation fails.
-            reasoning_effort="low",
+            extra_body={"reasoning_effort": "low"},
             max_tokens=1024,
             response_format={"type": "json_object"},
         )
