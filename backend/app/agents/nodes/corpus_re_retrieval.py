@@ -51,6 +51,7 @@ def _relax_query_llm(query: str, reason: str) -> str:
                 "content": _RELAX_PROMPT.format(failed_query=query, reason=reason),
             }],
             temperature=0.3,
+            reasoning_effort="low",
             max_tokens=512,
         )
         relaxed = resp.choices[0].message.content or query

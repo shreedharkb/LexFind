@@ -69,6 +69,7 @@ async def _generate_session_title(question: str, answer: str) -> str:
             model=model,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
+            reasoning_effort="low",
             max_tokens=256,
         )
         title = resp.choices[0].message.content or ""
@@ -277,6 +278,10 @@ async def send_message(
                     messages=prompt_messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    # gpt-oss reasons inside max_tokens; at the default effort a
+                    # synthesis over retrieved excerpts can spend the whole
+                    # budget on hidden reasoning and stream no visible content.
+                    reasoning_effort="low",
                     stream=True,
                 )
 

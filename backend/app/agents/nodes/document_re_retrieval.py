@@ -31,6 +31,7 @@ def _relax_query(query: str, reason: str) -> str:
             model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": _RELAX_PROMPT.format(failed_query=query, reason=reason)}],
             temperature=0.3,
+            reasoning_effort="low",
             max_tokens=512,
         )
         return (resp.choices[0].message.content or query).strip() or query

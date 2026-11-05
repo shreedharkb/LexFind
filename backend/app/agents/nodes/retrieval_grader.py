@@ -71,6 +71,7 @@ def retrieval_grader_node(state: LexFindState) -> LexFindState:
             model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.0,
+            reasoning_effort="low",
             max_tokens=512,
             response_format={"type": "json_object"},
         )
