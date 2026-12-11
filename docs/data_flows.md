@@ -8,11 +8,11 @@ This document traces what happens internally for every major user action, from t
 
 User types a legal query in the Search page and clicks Search.
 
-1. React calls `POST /api/cases/search` with `{ query, filters }`.
-2. The `search.py` router embeds the query into both a Dense vector (via `SentenceTransformer` `all-mpnet-base-v2`, 768-dim) and a Sparse BM25 vector.
-3. Both vectors are sent to Qdrant (`legal_corpus_hybrid` collection) using a **Hybrid RRF (Reciprocal Rank Fusion)** query. Metadata filters (court, year, etc.) are applied at the Qdrant layer.
+1. React calls `POST /api/search` with `{ query, top_k, search_mode, ...filters }` (or `POST /api/search/by-name` for party/title lookup in PostgreSQL).
+2. The `search.py` router validates rate limits (`60/min`) and embeds the query into a Dense vector (`all-mpnet-base-v2`, 768-dim) and a Sparse BM25 vector (`Qdrant/bm25` via `fastembed`).
+3. Both vectors are sent to Qdrant (`legal_corpus_hybrid` collection) using a **Hybrid RRF (Reciprocal Rank Fusion)** query (with dense-only fallback on timeout). Metadata filters (`court`, `year`, `state`, `case_type`, `section_type`) are applied in Qdrant prefetch.
 4. Qdrant fuses the semantic and keyword matches and returns raw chunk hits with scores and payload.
-5. The service groups hits by `document_id` and queries the `legal_documents` table (PostgreSQL) to hydrate full case metadata (title, court, year, citation).
+5. `QdrantSearchService` groups hits by `document_id`, fetches `chunk_text` from `legal_chunks` in PostgreSQL, reads case metadata from the Qdrant payload (falling back to `legal_documents` only if missing), and orders the top `top_k` cases by dense cosine similarity (`semantic_score`) so the UI percentage matches rank order.
 6. A `SearchResponse` JSON is returned and React renders ranked case cards.
 
 ---
@@ -71,10 +71,10 @@ User types a question in an active session and presses Enter.
 **Inside LangGraph:**
 
 **Node 1 — classifier_node**
-- If `explicit_mode` is "document" or "corpus", skips the LLM and hard-routes.
+- If `explicit_mode` is `"document"` or `"corpus"`, or if `document_ids` is non-empty, skips the LLM call and routes directly (`is_legal=True`).
 - Otherwise, makes one Groq call with `response_format=json_object` to determine `is_legal` and `intent`.
 - If `is_legal=false`, routes to `blocked` node which sets a rejection message and ends.
-- Otherwise routes to `general_chat`, `document_chat`, or `corpus_search`.
+- Otherwise routes to `general_chat`, `general_summary`, `document_chat`, or `corpus_search` (failing open to `general` on Groq errors).
 
 **Pipeline nodes** (see [agent.md](agent.md) for the full 14-node topology)
 - `query_enhancement` may rewrite the query (one optional LLM call).
@@ -105,9 +105,9 @@ User types a question in an active session and presses Enter.
 User clicks "View PDF" on a citation pill or document card.
 
 1. Corpus cases: React opens `GET /api/search/pdf/{id}` (case UUID or filename, no auth). Uploaded documents: React opens `GET /api/documents/{document_id}/pdf` (auth required).
-2. The documents route fetches the `Document` record and checks authorization:
+2. On `/api/documents/{document_id}/pdf`, the documents route fetches the `Document` record and checks authorization:
    - Corpus cases (`source_type="legal_case"`): accessible to any authenticated user.
-   - Uploaded docs: accessible only to `owner_id`.
+   - Uploaded docs (`source_type="uploaded"`): accessible only to `owner_id`.
 3. The backend retrieves bytes from local storage or Azure Blob.
 4. Returns the PDF with `Content-Disposition: inline` so the browser renders it natively in the viewer modal.
 

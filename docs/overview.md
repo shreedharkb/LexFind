@@ -16,7 +16,7 @@ The system is composed of five layers:
 
 5. **Databases:**
    - **PostgreSQL + pgvector:** Stores all relational data (users, sessions, messages, documents) and 768-dim vector embeddings for private user uploads.
-   - **Qdrant:** Hosts the pre-indexed 46k corpus (1,163,447 vectors). Queries are executed using a **Hybrid RRF (Reciprocal Rank Fusion)** approach, combining dense embeddings (`all-mpnet-base-v2`) with sparse BM25 vectors for improved retrieval accuracy over dense-only search.
+   - **Qdrant:** Hosts the pre-indexed 46k corpus (1,162,730 chunk vectors in `legal_corpus_hybrid`). Queries are executed using **Hybrid RRF (Reciprocal Rank Fusion)**, combining dense embeddings (`all-mpnet-base-v2`) with sparse BM25 vectors (`Qdrant/bm25`) for stronger lexical + semantic recall over dense-only search.
 
 ```
 User
@@ -52,7 +52,7 @@ SSE Stream --> Frontend --> DB persist
 
 **Citations from payload, not LLM:** Qdrant search results contain `title`, `court`, `year`, `citation`, and `chunk_id` in their payload. Citation objects are built directly from this data. The LLM is never asked to extract or generate citations.
 
-**Ephemeral state:** `LexFindState` is a plain Python dict created per-request and discarded after the response is sent. No LangGraph checkpointing, no Redis. Persistence is handled by the `messages` table in PostgreSQL.
+**Ephemeral agent state:** `LexFindState` is a plain Python `TypedDict` created per-request and discarded after the response is sent (no LangGraph checkpointing). Conversation history is persisted in PostgreSQL (`messages`), while Redis is used only for sliding-window API rate limiting (with an in-memory fallback).
 
 **Stateless API:** Every request re-validates the JWT and re-checks session ownership against the database. There is no in-memory session store on the server.
 
@@ -66,6 +66,8 @@ SSE Stream --> Frontend --> DB persist
 | `documents` | PDF resource registry — both uploaded and corpus |
 | `session_documents` | Many-to-many join: sessions to attached documents |
 | `document_chunks` | Raw text segments extracted from private uploads |
-| `document_embeddings` | pgvector 768-dim embeddings for private chunks |
+| `document_embeddings` | pgvector 768-dim embeddings for private chunks (exact B-tree-filtered scan) |
+| `legal_documents` | Metadata for the 46,865 pre-indexed corpus judgments |
+| `legal_chunks` | Section-tagged corpus text chunks hydrated by `chunk_id` |
 
 The `documents.source_type` column (`uploaded` or `legal_case`) is the single discriminator that determines which vector store the agent queries.

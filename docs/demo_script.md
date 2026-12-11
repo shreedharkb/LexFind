@@ -44,13 +44,13 @@ Optional extras, time permitting:
 |---|---|---|
 | Search returns no results or an error | Qdrant container down, or corpus not loaded | Restart Qdrant (`docker compose restart qdrant`). The corpus lives outside the repo in the git-ignored `data/` dir; if it was never loaded, demo search is unavailable — switch to Steps 4–6 with uploaded PDFs and say corpus indexing ran during development (46,865 judgments, 1,162,730 chunks). |
 | Chat hangs or errors | Groq API key missing / quota exhausted | Check `backend/.env` `GROQ_API_KEY`; the free tier has daily limits. Say LLM inference is via Groq's API, which needs internet + an API key. |
-| Uploaded PDF stuck at "processing" | Celery worker down | Restart the worker (`docker compose restart celery-worker`). On Windows without Docker, run Celery with `-P solo`. |
+| Uploaded PDF stuck at "processing" | Celery worker down | Restart the worker (`docker compose restart celery_worker`). On Windows without Docker, run Celery with `-P solo`. |
 | PDF viewer blank | CORS / blob fetch issue | The modal fetches the PDF as a blob with the JWT — hard-refresh the page; if it persists, demonstrate downloads instead. |
 | 429 responses | Redis rate limiter tripped | Note that per-user rate limiting is a feature; wait 60 seconds or restart Redis to clear counters. |
-| Login fails after stack restart | Database not migrated | `docker compose logs api` — the API container runs `alembic upgrade head` on start; give it a few seconds. |
+| Login fails after stack restart | Database not migrated | `docker compose logs migrate` — the `migrate` service runs `alembic upgrade head` before `api` starts. |
 
 ## Honest talking points
 
 - The 46k-judgment corpus is **not committed to the repository** (git-ignored); search demos depend on the locally loaded Qdrant collection.
 - LLM calls go to **Groq's API** — chat needs an internet connection and a valid key.
-- Hybrid retrieval raised excerpt Hit@5 from 35.9% (dense-only) to **82.3%** in our evaluation (192 sampled judgments × 3 query types); title-only queries remain the weakest category (26.0% Hit@5) — metadata filters are the recommended workaround. Full numbers: [rag_metrics.md](rag_metrics.md).
+- Hybrid RRF raised mean Hit@5 across all three query types from 18.4% (dense-only) to **58.7%**, and excerpt Hit@5 from 29.2% to **78.1%** in our 192-judgment evaluation (192 × 3 = 576 queries); sparse-only reaches 59.0% mean Hit@5, and title-only queries remain the weakest category (25.5% hybrid / 26.6% sparse Hit@5) — metadata filters or party-name search (`/api/search/by-name`) are the recommended workaround. Full numbers: [rag_metrics.md](rag_metrics.md).

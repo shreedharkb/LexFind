@@ -132,57 +132,30 @@ Returns `application/pdf` with `Content-Disposition: inline`. Corpus documents a
 
 ---
 
-## Cases (Corpus)
-
-### POST /api/cases/search
-Semantic search across the 46k Qdrant corpus.
-
-Request body:
-```json
-{
-  "query": "right to privacy",
-  "limit": 10,
-  "filters": {
-    "court": "Supreme Court",
-    "year_min": 2000,
-    "year_max": 2023
-  }
-}
-```
-
-Response: list of case cards with similarity score and metadata.
-
-### GET /api/cases/{case_id}
-Retrieve full metadata for a specific corpus case.
-
-### POST /api/cases/{case_id}/analyze
-Attach a corpus case to a new chat session. Creates the session and `Document` record if needed, then returns the session ID for navigation.
-
-Response: `{ "session_id", "document_id" }`
-
-Note: Corpus cases are not re-processed through Celery. The Document record is created with `status="ready"` and the agent queries Qdrant directly using the `document_id` filter.
-
----
-
-## Search
+## Search & Corpus
 
 ### POST /api/search
-Alternative semantic search endpoint.
+Primary hybrid (dense + BM25 RRF) or keyword (sparse BM25) search across the 46k Qdrant corpus (`legal_corpus_hybrid`), with optional `court`, `year_min`, `year_max`, `state`, `case_type`, and `section_type` filters. Protected (rate-limited at 60 req/min/user).
 
 ### POST /api/search/by-name
-Search for cases by exact or partial case name.
+Search for cases by exact or partial case title or party name via PostgreSQL (`ILIKE` on `legal_documents`). Protected (rate-limited at 60 req/min/user).
 
 ### GET /api/search/case/{document_id}
-Get detailed case information.
+Get detailed case metadata and all chunks from PostgreSQL (`legal_documents` + `legal_chunks`). Protected.
 
 ### GET /api/search/similar/{document_id}
-Find cases similar to a given case.
+Find similar cases by computing the centroid of a case's dense Qdrant vectors and querying nearest neighbors. Protected.
 
 ### POST /api/search/ask
-Ask a question directly against the corpus search service.
+Fetch top-k hybrid RRF chunks for a specific corpus `document_id`. Protected.
 
 ### GET /api/search/pdf/{document_id}
-Serve a corpus case PDF inline. Accepts the case UUID (resolved via `legal_documents`) or the raw filename. Intentionally unauthenticated so the viewer modal and download links work from blob URLs.
+Serve a corpus case PDF inline. Accepts the case UUID (resolved via `legal_documents`) or the raw filename. Intentionally unauthenticated so the viewer modal and download links work directly.
+
+### POST /api/cases/{case_id}/analyze
+Attach a corpus case to a new chat session. Creates the session and `Document` record (`status="ready"`, `source_type="legal_case"`) if needed, then returns `{ session_id, document_id }`. Protected.
+
+Note: Corpus cases are not re-processed through Celery; the agent queries Qdrant directly using the `document_id` filter. Legacy v1 routes (`POST /api/cases/search`, `GET /api/cases/{case_id}`) remain in `cases.py` for backward compatibility.
 
 ---
 

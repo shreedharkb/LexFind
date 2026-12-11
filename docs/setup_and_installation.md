@@ -171,10 +171,10 @@ The legal corpus must be pre-loaded into Qdrant before search and corpus chat wo
 
 | Field | Type | Description |
 |---|---|---|
-| `document_id` | string (UUID) | Links to `documents` table |
-| `chunk_id` | string (UUID) | Unique chunk identifier |
-| `chunk_text` | string | Raw text content |
+| `document_id` | string (UUID) | Links to `legal_documents.id` in PostgreSQL |
+| `chunk_id` | string (UUID) | Matches `legal_chunks.id` (text is hydrated from PostgreSQL, omitted from Qdrant payload) |
 | `chunk_index` | int | Position within document |
+| `filename` | string | Source PDF filename |
 | `title` | string | Case name |
 | `petitioner` | string | Petitioner name |
 | `respondent` | string | Respondent name |
@@ -185,7 +185,7 @@ The legal corpus must be pre-loaded into Qdrant before search and corpus chat wo
 | `case_type` | string | Classification |
 | `section_type` | string | Chunk section type |
 
-Payload indexes must exist on: `court`, `year`, `state`, `case_type`, `section_type`, `document_id`.
+Payload indexes exist on: `court`, `year`, `state`, `case_type`, `section_type`, `filename`, `document_id`.
 
 ---
 

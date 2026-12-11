@@ -51,7 +51,7 @@ classifier
                               response_generation   END
 ```
 
-1. **classifier** — one LLM call (gpt-oss-120b, temperature 0, JSON mode) labels the request `blocked`, `general`, `general_summary`, `document_chat` or `corpus_search`. If a document is explicitly attached, the LLM call is skipped and the request routes to document chat.
+1. **classifier** — one LLM call (gpt-oss-120b, temperature 0, JSON mode) labels the request `blocked`, `general`, `general_summary`, `document_chat` or `corpus_search`. If `document_ids` is non-empty or `explicit_mode` is `"document"` or `"corpus"`, the LLM call is skipped (so the non-legal `blocked` guardrail only runs on unattached `"auto"` queries; attached-document sessions rely on strict document-grounded prompting in `response_generation`). On LLM or JSON errors, the classifier fails open to `general`.
 2. **blocked / general_chat / general_summary** — non-legal rejection, plain legal Q&A, and multi-message summarisation without retrieval.
 3. **query_enhancement** — a rewriter (gpt-oss-20b) turns the message plus recent history into a standalone query and flags recent-law cues.
 4. **qdrant_retrieval / document_retrieval** — hybrid dense+BM25 search over the shared corpus, or retrieval scoped to the attached document (Qdrant for corpus cases, pgvector for private uploads, after an ownership check).
@@ -81,7 +81,7 @@ The final answer itself is streamed token-by-token by the API layer (Groq `strea
 
 **Purpose:** One LLM call that both guards the legal domain and classifies the request's intent.
 
-**Fast-path override:** If `explicit_mode` is "document" or "corpus", the LLM call is skipped entirely and the intent is set directly.
+**Fast-path override & failure policy:** If `explicit_mode` is `"document"` or `"corpus"`, or if `document_ids` is non-empty, the LLM call (and `is_legal` guardrail check) is skipped and the intent is set directly. On Groq API or JSON parse errors, the classifier fails open (`is_legal=True`, `intent="general"`) so transient upstream errors do not break chat sessions.
 
 **Routing (`route_after_classifier`):**
 - `blocked` -> blocked

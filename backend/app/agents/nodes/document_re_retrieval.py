@@ -1,14 +1,15 @@
 """
 Node 7a — DocumentReRetrieval
 
-Runs when: retrieval_passed=False AND retrieval_attempts < 2 AND intent='document'
+Runs when: retrieval_passed=False AND retrieval_attempts < 2 AND intent='document_chat'
 
-Strategy: Relax the enhanced_query and re-run pgvector retrieval on the session documents.
+Strategy: Relax the enhanced_query and re-run document retrieval (Qdrant for corpus
+cases, pgvector for uploaded documents) on the session documents.
 """
 import logging
-import os
 
 from app.agents.state import LexFindState
+from app.core.llm import get_groq_client
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +25,9 @@ Output ONLY the relaxed query, nothing else."""
 
 def _relax_query(query: str, reason: str) -> str:
     try:
-        from groq import Groq
-        api_key = os.getenv("GROQ_API_KEY", "").strip().strip('"').strip("'")
-        client  = Groq(api_key=api_key)
+        client = get_groq_client()
+        if not client:
+            raise ValueError("Groq client not configured")
         resp = client.chat.completions.create(
             model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": _RELAX_PROMPT.format(failed_query=query, reason=reason)}],

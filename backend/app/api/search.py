@@ -24,6 +24,7 @@ from sqlalchemy import text
 import os
 
 from app.api.dependencies.auth import get_current_user
+from app.core.rate_limiter import check_search_rate
 from app.db.session import get_db
 from app.schemas.search_schemas import (
     AskRequest,
@@ -79,6 +80,12 @@ async def search(
             detail="Query cannot be empty.",
         )
 
+    if not check_search_rate(_user):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many search requests. Please wait a moment before trying again.",
+        )
+
     top_k = max(1, min(request.top_k, 50))
 
     try:
@@ -127,6 +134,12 @@ async def search_by_name(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="case_name cannot be empty.",
+        )
+
+    if not check_search_rate(_user):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many search requests. Please wait a moment before trying again.",
         )
 
     top_k = max(1, min(request.top_k, 50))

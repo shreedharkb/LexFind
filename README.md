@@ -1,215 +1,125 @@
 # LexFind
 
-AI-assisted legal research and conversational analysis over Indian case law. Search 46,865 indexed judgments (44,958 tagged Supreme Court) by meaning or by exact words, chat with a specific case or with a PDF you upload, and ask general legal questions — one persistent workspace, orchestrated by a LangGraph agent.
+AI-powered legal research and document analysis platform over Indian case law. LexFind provides hybrid semantic + keyword search across **46,865** indexed judgments (**1,162,730** chunks), session-persistent RAG chat over corpus cases or private PDF uploads, and a 14-node LangGraph orchestrator with self-corrective retrieval.
 
-## Table of Contents
+---
 
-- [Features](#features)
-- [Architecture](#architecture)
-- [Tech Stack](#tech-stack)
-- [Project Structure](#project-structure)
-- [Quick Start](#quick-start)
-- [Environment Variables](#environment-variables)
-- [Documentation](#documentation)
-- [RAG Metrics & Evaluation](#rag-metrics--evaluation)
+## Key Features
 
-## Features
+- **Hybrid Legal Search (`Qdrant`):** Searches 1,162,730 chunk vectors using 768-dim dense embeddings (`sentence-transformers/all-mpnet-base-v2`) fused with `Qdrant/bm25` sparse vectors via Reciprocal Rank Fusion (RRF), plus metadata filters (`court`, `year`, `state`, `case_type`, `section_type`) and exact party-name lookup in PostgreSQL.
+- **14-Node Agentic RAG (`LangGraph`):** Classifies queries across 5 execution paths (`corpus_search`, `document_chat`, `general`, `general_summary`, and `blocked`), rewrites follow-ups into standalone queries, grades retrieved passages (`openai/gpt-oss-20b`), runs up to 1 adaptive retry on low relevance, optionally augments recency-sensitive queries via Tavily, and streams cited responses over SSE (`openai/gpt-oss-120b`).
+- **Dual-Store Document Isolation (`Qdrant` + `pgvector`):** Pre-indexed public judgments live in Qdrant (`legal_corpus_hybrid`), while user-uploaded PDFs are stored separately in PostgreSQL + `pgvector` (`document_embeddings`) with JWT authentication and `owner_id` authorization checks on every attach, chat retrieval, status check, and PDF download.
+- **Async PDF Ingestion (`Celery` + `RabbitMQ`):** Private PDF uploads (validated up to 10 MB with SHA-256 per-owner deduplication) are extracted via PyMuPDF, split into 1,000-character chunks (`RecursiveCharacterTextSplitter`), embedded with `all-mpnet-base-v2`, summarized via Groq, and indexed in PostgreSQL without blocking the FastAPI server (with a FastAPI `BackgroundTasks` fallback if Celery is unavailable).
+- **Rate-Limited, Persistent Workspace:** Conversations, attached documents, and payload-derived citations persist in PostgreSQL. Chat (`30 req/min/user`) and search (`60 req/min/user`) endpoints use a Redis sliding-window rate limiter with automatic in-memory fallback.
 
-**Semantic Search**
-Natural language search over 46,865 pre-indexed judgments (44,958 tagged Supreme Court, plus a small High Court and unlabelled tail). Queries are embedded using `sentence-transformers/all-mpnet-base-v2` and searched against a Qdrant vector database (1,162,730 chunk vectors) with hybrid retrieval — dense vectors fused with BM25 sparse vectors via Reciprocal Rank Fusion. Results include metadata filters for court, year, state, and case type.
-
-**Agentic RAG Chat**
-Every chat request flows through a 14-node LangGraph state machine that classifies intent, guards against off-topic input, and routes to one of four execution paths: general legal knowledge, a summary of a named case, statute or concept, document-specific RAG, or full corpus search (a fifth terminal node rejects off-topic requests). The number of LLM calls varies by path (see [docs/agent.md](docs/agent.md) for the per-path breakdown and the node list). Before answering, the agent rewrites the query, retrieves, grades the retrieved passages with a second model, and retries once with an adapted strategy when the grade is low. Citations are built directly from Qdrant payload metadata — no LLM extraction.
-
-**Private PDF Upload**
-Users can upload their own PDFs. A Celery worker asynchronously extracts text via PyMuPDF, chunks it with LangChain, generates 768-dim embeddings, and stores them in the private pgvector store isolated by `owner_id`. Private documents never interact with the shared Qdrant corpus. Note: LLM inference is done via the Groq API — uploaded document content is sent to Groq's API when you chat with it, so do not upload genuinely confidential material.
-
-**Document-Specific Chat**
-Clicking Analyze on a corpus search result or uploading a private PDF attaches it to a chat session. The agent automatically searches the correct vector store: Qdrant (filtered by document ID) for corpus cases, pgvector for private uploads. Both paths produce cited, grounded answers.
-
-**Session Management**
-Conversations are persistent and multi-document. Each session stores ordered messages, attached documents, and citations in PostgreSQL. Sessions are strictly isolated by `user_id` and `session_id` — every API request re-validates JWT ownership before any data is read or written.
+---
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    classDef page fill:#2563eb,stroke:#1e3a8a,color:#fff
-    classDef agent fill:#4f46e5,stroke:#312e81,color:#fff
-    classDef backend fill:#059669,stroke:#064e3b,color:#fff
-    classDef apiNode fill:#0891b2,stroke:#155e75,color:#fff
-    classDef userNode fill:#64748b,stroke:#475569,color:#fff
-    
-    User([User]):::userNode
-    
-    subgraph Frontend ["React Frontend"]
-        SearchPage["Search Page"]:::page
-        AssistantPage["Assistant Page (Chat)"]:::page
-    end
-    
-    subgraph Backend ["FastAPI Backend & Services"]
-        API["FastAPI<br>REST + SSE, JWT auth"]:::apiNode
-        Qdrant[("Qdrant Database<br>(46k Cases)")]:::backend
-        Postgres[("PostgreSQL + pgvector<br>users, sessions, private docs")]:::backend
-        SyncWorker["Async Document Processing<br>(Celery + Extract + Embed)"]:::backend
-        Agent{"LangGraph Agent<br>Orchestrator"}:::agent
-    end
-    
-    User --> SearchPage
-    User --> AssistantPage
-    
-    SearchPage -- "Clicks 'Analyze'" --> AssistantPage
-    SearchPage -- "Hybrid / Keyword / Name search" --> API
-    AssistantPage -- "Uploads PDF" --> API
-    AssistantPage -- "Asks Question" --> API
-    API --> Agent
-    API -- "dense + BM25 prefetch, RRF fusion" --> Qdrant
-    API -- "users, sessions, messages, corpus text" --> Postgres
-    API -- "dispatches upload task" --> SyncWorker
-    SyncWorker -- "private chunks + vectors" --> Postgres
-    Agent -- "corpus retrieval" --> Qdrant
-    Agent -- "private-document retrieval" --> Postgres
-    Agent -. "prompt + streamed answer" .-> API
+    User([User]) --> Frontend["React 18 + Vite + Tailwind CSS"]
+    Frontend -- "REST / JWT / SSE" --> API["FastAPI API"]
+    API -- "Upload task" --> RMQ["RabbitMQ"] --> Worker["Celery Worker<br>(PyMuPDF + MPNet)"] --> PG[("PostgreSQL 17 + pgvector<br>Users, Sessions, Corpus Text, Private Embeddings")]
+    API -- "Hybrid / Keyword Search" --> Qdrant[("Qdrant<br>(legal_corpus_hybrid: 1.16M Dense + BM25)")]
+    API -- "Chat turn" --> Graph["14-Node LangGraph Agent"]
+    Graph -- "Corpus retrieval" --> Qdrant
+    Graph -- "Private PDF retrieval" --> PG
+    Graph -- "Optional recency search" --> Tavily["Tavily Web Search"]
+    Graph -. "prompt_messages" .-> API
+    API -. "AsyncGroq SSE stream + citations" .-> Frontend
 ```
 
-Infrastructure layers:
+### Core Design Choices
 
-- **FastAPI** handles HTTP, JWT auth, session ownership, and SSE streaming.
-- **LangGraph** orchestrates intent classification and retrieval routing.
-- **Celery + RabbitMQ** processes document uploads asynchronously.
-- **PostgreSQL + pgvector** stores relational data and private document vectors.
-- **Qdrant** stores the 46k-case shared corpus (1.1M vectors, metadata indexed).
-- **Groq** runs `openai/gpt-oss-120b` and `openai/gpt-oss-20b` for LLM inference.
+- **Why Qdrant + PostgreSQL (`pgvector`)?** Qdrant handles high-volume hybrid dense+BM25 RRF search and filtered pre-selection over 1.16M shared corpus chunks (with `chunk_text` stored in PostgreSQL `legal_chunks` and hydrated by `chunk_id` to keep Qdrant payloads lightweight). Private user uploads live in PostgreSQL `document_embeddings`, indexed by a B-tree on `document_id`, and run an exact cosine distance scan (`<=>`) scoped to the attached document—avoiding global HNSW post-filter recall drops on single-document slices.
+- **Why Section-Aware Offline Chunking vs. Recursive Splitting?** Offline corpus ingestion ([metadata_extractor.py](backend/scripts/qdrant_ingestion/metadata_extractor.py)) scans for 11 Indian legal section markers (`facts`, `issues`, `arguments`, `analysis`, `held`, `judgment`, `ratio`, `order`, `headnote`, `bench`, `header`) and chunks along sentence boundaries when `>= 3` unique sections appear, falling back to `sentence_aware` chunking otherwise. User uploads use page-scoped `RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)` with page numbers preserved for citations.
+- **Guardrails & Fail-Open Policy:** On unattached `auto` queries, `classifier_node` acts as a legal-domain guardrail and routes off-topic inputs to a fixed `blocked` response with zero retrieval. Sessions with attached documents or explicit modes skip the classifier LLM call to avoid extra latency and false rejections, relying on strict document-grounded prompting in `response_generation`. Both `classifier_node` and `retrieval_grader_node` fail open on upstream Groq errors so transient outages degrade gracefully instead of failing requests.
+- **Zero-Hallucination Citations:** Citations are built deterministically from Qdrant payloads and PostgreSQL `document_chunks` rows—never extracted by an LLM—and emitted in a dedicated SSE `citations` event before `[DONE]`.
+
+---
+
+## Retrieval Evaluation
+
+Evaluated on **2026-11-05** against the live `legal_corpus_hybrid` collection (`1,162,730` chunks from `46,865` judgments) using a deterministic 192-judgment sample (576 queries across 3 query types, top-5 unique documents). All raw logs and reproduction scripts are committed under [`backend/scripts/hybrid/`](backend/scripts/hybrid/).
+
+| Query Type (192 each) | Dense Hit@5 | Sparse (BM25) Hit@5 | Hybrid (RRF) Hit@5 | Hybrid Warm p50 Latency |
+|---|---|---|---|---|
+| **Excerpt** (400 chars) | 29.2% | 76.0% | **78.1%** | 99.9 ms |
+| **Single Sentence** | 21.4% | **74.5%** | 72.4% | 43.6 ms |
+| **Case Title** | 4.7% | **26.6%** | 25.5% | 39.5 ms |
+| **Mean (576 queries)** | **18.4%** (MRR 0.143) | **59.0%** (MRR 0.546) | **58.7%** (MRR 0.446) | p95 < 145 ms |
+
+**Key Takeaways:**
+- Hybrid RRF raises mean Hit@5 from **18.4% to 58.7%** (**3.19×** over dense-only) and excerpt Hit@5 from **29.2% to 78.1%**.
+- **BM25 drives the lexical gain:** Sparse-only achieves **59.0%** mean Hit@5 and higher MRR (`0.546` vs `0.446`) because exact case numbers, statutes, and party names are diluted by mean-pooled 768-d embeddings across boilerplate legal prose.
+- **Title lookup bottleneck:** Case-title Hit@5 reaches **49.4%** when a clean `X v. Y` title is parsed (`n = 79`), vs. `8.8%` on noisy jurisdiction headers (`n = 113`); the UI also exposes `/api/search/by-name` (PostgreSQL `ILIKE`) for exact party/title search.
+
+---
 
 ## Tech Stack
 
-| Component | Technology |
+| Layer | Technologies |
 |---|---|
-| Frontend | React 18, Vite, TailwindCSS |
-| Backend | FastAPI, Python 3.11+, SQLAlchemy, Alembic |
-| Agent Orchestration | LangGraph, LangChain |
-| Task Queue | Celery, RabbitMQ |
-| Database | PostgreSQL 17, pgvector |
-| Vector Store (Corpus) | Qdrant |
-| LLM | Groq openai/gpt-oss-120b (primary), openai/gpt-oss-20b |
-| Embeddings | sentence-transformers/all-mpnet-base-v2 (768-dim) |
-| PDF Processing | PyMuPDF, LangChain RecursiveCharacterTextSplitter |
-| File Storage | Local Storage (USE_LOCAL_FILES=true) |
-| Deployment | Local Docker Compose (current demo); Azure VM + Azure Static Web Apps (historical deployment) |
+| **Frontend** | React 18, React Router 7, Tailwind CSS 3, Vite 5, Axios, `react-markdown` |
+| **Backend** | Python 3.11+, FastAPI, Uvicorn/Gunicorn, SQLAlchemy 2, Alembic, Pydantic 2, JWT (`python-jose`, `bcrypt`) |
+| **Agent & NLP** | LangGraph, LangChain (`langchain-text-splitters`), Groq (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`), `sentence-transformers/all-mpnet-base-v2`, `fastembed` (`Qdrant/bm25`), PyTorch 2.6, PyMuPDF, Tavily (optional) |
+| **Data & Queue** | Qdrant, PostgreSQL 17 (`pgvector`), Celery 5, RabbitMQ 3, Redis 7 |
+| **Infra & CI** | Docker, Docker Compose, Nginx, Azure Blob Storage (optional, local disk default), GitHub Actions (`pytest`) |
 
-## Project Structure
-
-```
-LexFind/
-├── .github/workflows/ci.yml     # pytest on every push and pull request
-├── backend/
-│   ├── alembic/                 # Database migrations (0001-0005)
-│   ├── app/
-│   │   ├── agents/              # LangGraph agent orchestrator
-│   │   │   ├── graph.py         # Compiled StateGraph (14 nodes; `blocked` node inline)
-│   │   │   ├── state.py         # LexFindState TypedDict
-│   │   │   └── nodes/
-│   │   │       ├── classifier.py           # intent + guardrail
-│   │   │       ├── query_enhancement.py    # standalone-query rewrite (gpt-oss-20b)
-│   │   │       ├── recency_check.py        # recent-law cue detection
-│   │   │       ├── corpus_search.py        # corpus retrieval (Qdrant)
-│   │   │       ├── document_chat.py        # in-document retrieval (Qdrant or pgvector)
-│   │   │       ├── retrieval_grader.py     # grades the retrieved passages
-│   │   │       ├── corpus_re_retrieval.py  # retry: relaxed hybrid / sparse / dense
-│   │   │       ├── document_re_retrieval.py# retry inside an attached document
-│   │   │       ├── web_augment.py          # optional Tavily supplementation
-│   │   │       ├── graceful_degradation.py # uncertainty note when evidence stays weak
-│   │   │       ├── response_generation.py  # prompt assembly
-│   │   │       ├── general_chat.py         # general legal Q&A
-│   │   │       ├── general_summary.py      # summary of a named case/statute/concept
-│   │   │       ├── _embedder.py            # shared embedding helper
-│   │   │       └── _qdrant.py              # shared Qdrant client
-│   │   ├── api/                 # FastAPI routers
-│   │   │   ├── auth.py          # Register, login, profile
-│   │   │   ├── sessions.py      # Chat sessions + SSE streaming
-│   │   │   ├── documents.py     # PDF upload, attach, status, PDF streaming
-│   │   │   ├── cases.py         # Corpus case detail, analyze, similar cases
-│   │   │   ├── search.py        # Hybrid / keyword / party-name search, PDF route
-│   │   │   └── dependencies/    # JWT validation dependency
-│   │   ├── core/                # LLM client, rate limiter, exceptions
-│   │   ├── db/                  # SQLAlchemy models, config, crud, session
-│   │   ├── schemas/             # Pydantic request/response models
-│   │   ├── services/            # Embedding, Qdrant retrieval, blob storage, processing
-│   │   ├── workers/             # Celery app + document processing task
-│   │   └── main.py              # App factory
-│   ├── data/                    # git-ignored: corpus PDFs, user uploads
-│   ├── scripts/
-│   │   ├── qdrant_ingestion/    # metadata extraction, embedding, corpus loading
-│   │   ├── hybrid/              # hybrid ingestor, collection setup, evaluation harness
-│   │   └── faiss_ingestion/     # original prototype indexer
-│   ├── tests/                   # 20 pytest tests (mock-based, no live services)
-│   └── requirements.txt
-├── frontend/
-│   └── src/
-│       ├── components/          # Navigation, Footer, ProtectedRoute
-│       ├── config/apiClient.js  # Typed fetch wrappers for the REST API
-│       ├── context/             # React Auth context (JWT storage)
-│       └── pages/               # Landing, Search, Assistant, Login
-├── docs/                        # Technical documentation
-├── docker-compose.yml           # qdrant, db, rabbitmq, redis, migrate, api, celery_worker
-└── README.md
-```
+---
 
 ## Quick Start
 
 ### Prerequisites
+- Docker & Docker Compose
+- Groq API key ([console.groq.com](https://console.groq.com))
+- Node.js 18+ (for the Vite frontend) and Python 3.11+ (if running backend services outside Docker)
 
-- Python 3.11+
-- Node.js 18+
-- Docker and Docker Compose
-- Groq API key from console.groq.com
-- A folder of judgment PDFs if you want to build the corpus index yourself (see step 5)
-
-### Backend
-
+### 1. Configure Environment
 ```bash
-# 1. Start infrastructure (Qdrant is part of the stack; Redis only enables rate limiting)
-docker compose up -d db rabbitmq qdrant
-
-# 2. Set up Python environment
-cd backend
-python -m venv venv
-# Windows: .\venv\Scripts\activate
-# Linux/Mac: source venv/bin/activate
-pip install -r requirements.txt
-
-# 3. Configure environment
-cp .env.example .env
-# Edit .env — set GROQ_API_KEY, JWT_SECRET_KEY, DATABASE_URL, CELERY_BROKER_URL
-
-# 4. Run database migrations
-alembic upgrade head
-
-# 5. Load the corpus (required before search or corpus chat returns anything)
-#    The judgment PDFs and the generated vectors are not committed to this repository.
-#    Index your own PDF folder with the scripts in backend/scripts/ — the payload schema,
-#    collection name and step order are documented in docs/setup_and_installation.md
-#    ("Qdrant Corpus Loading").
-
-# 6. Start API server
-uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000 --reload
-
-# 7. Start Celery worker (separate terminal)
-celery -A app.workers.celery_app worker --loglevel=info -Q lexfind_documents
+cp backend/.env.example backend/.env
 ```
+Set at minimum `GROQ_API_KEY` and a non-placeholder `JWT_SECRET_KEY` (at least 32 characters, e.g., `openssl rand -hex 32`) in `backend/.env`.
 
-The whole stack, including the API and worker containers, can also be started with
-`docker compose up -d --build` — that is the recommended path for a demonstration.
+### 2. Start Backend & Infrastructure (Docker Compose)
+```bash
+docker compose up -d --build
+```
+This starts `qdrant` (`6333`), `db` (`5433` on host -> `5432`), `rabbitmq` (`5672` / UI `15672`), `redis` (`6379`), runs `alembic upgrade head` via `migrate`, and starts `api` (`8000`) and `celery_worker`.
 
-### Frontend
+> **Note on corpus data:** The 46,865 judgment PDFs and generated vectors are not committed to Git. Private PDF upload and general legal chat work out of the box; to populate Qdrant for corpus search, follow the ingestion steps in [docs/setup_and_installation.md](docs/setup_and_installation.md).
 
+### 3. Start Frontend
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
+Open `http://localhost:5173` (API docs at `http://localhost:8000/docs`).
 
-Open `http://localhost:5173`.
+<details>
+<summary>Alternative: Run FastAPI & Celery locally without building backend containers</summary>
+
+```bash
+docker compose up -d db rabbitmq qdrant redis
+
+cd backend
+python -m venv venv
+# Windows: .\venv\Scripts\activate  |  Linux/Mac: source venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head
+
+# Terminal 1: API
+uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000 --reload
+
+# Terminal 2: Celery worker (add `-P solo` on Windows)
+celery -A app.workers.celery_app worker --loglevel=info -Q lexfind_documents
+```
+
+</details>
+
+---
 
 ## Environment Variables
 
@@ -217,50 +127,89 @@ Open `http://localhost:5173`.
 
 | Variable | Description |
 |---|---|
-| `DATABASE_URL` | PostgreSQL connection string |
-| `CELERY_BROKER_URL` | RabbitMQ connection string (Celery broker) |
-| `CELERY_RESULT_BACKEND` | Celery result backend (PostgreSQL) |
-| `GROQ_API_KEY` | Required for LLM inference |
-| `GROQ_MODEL` | Main LLM (default: `openai/gpt-oss-120b`; the rewrite/grade/relax nodes use `openai/gpt-oss-20b`) |
-| `JWT_SECRET_KEY` | JWT signing key — must be at least 32 characters and not a known placeholder |
-| `JWT_ALGORITHM` | Signing algorithm (default: HS256) |
-| `JWT_EXPIRATION_HOURS` | Token lifetime (default: 24) |
-| `QDRANT_HOST` / `QDRANT_PORT` | Qdrant endpoint (defaults: localhost / 6333) |
-| `QDRANT_URL` / `QDRANT_API_KEY` | Optional remote/Qdrant Cloud endpoint; when `QDRANT_URL` is set it takes precedence over host/port |
+| `GROQ_API_KEY` | Required for LLM inference (`classifier`, `query_enhancement`, `retrieval_grader`, streaming answers) |
+| `GROQ_MODEL` | Primary model (default: `openai/gpt-oss-120b`; helper nodes use `openai/gpt-oss-20b`) |
+| `JWT_SECRET_KEY` | Required JWT signing secret (min 32 chars; startup rejects known placeholders) |
+| `DATABASE_URL` | PostgreSQL connection string (local Compose default: `postgresql://postgres:postgres@localhost:5433/lexfind`) |
+| `CELERY_BROKER_URL` | RabbitMQ AMQP URL (local default: `amqp://guest:guest@localhost:5672//`) |
+| `CELERY_RESULT_BACKEND` | Celery result backend URL (`db+postgresql://...`) |
+| `QDRANT_HOST` / `QDRANT_PORT` | Local Qdrant endpoint (`localhost` / `6333`) |
+| `QDRANT_URL` / `QDRANT_API_KEY` | Optional remote/Qdrant Cloud URL (overrides host/port when set) |
 | `QDRANT_COLLECTION` | Collection name (default: `legal_corpus_hybrid`) |
-| `QDRANT_QUERY_TIMEOUT_SECONDS` | Fuse timeout before falling back to dense-only (default: 12) |
-| `USE_LOCAL_FILES` | `true` keeps PDFs on local disk instead of Azure Blob Storage |
-| `PDF_DIR` | Folder the ingestion scripts read judgment PDFs from |
-| `AZURE_STORAGE_CONNECTION_STRING` | Optional, enables Azure Blob Storage |
-| `REDIS_URL` | Optional, enables Redis rate limiting |
-| `TAVILY_API_KEY` | Optional, enables web supplementation for recent-law questions |
-| `HOST` / `PORT` / `RELOAD` | Read by the `python -m app.main` entry point (defaults: 127.0.0.1 / 8000 / false); the Dockerfile CMD binds 0.0.0.0:8000 directly |
+| `QDRANT_QUERY_TIMEOUT_SECONDS` | RRF timeout before dense fallback (default: `12`) |
+| `REDIS_URL` | Optional Redis URL for rate limiting (falls back to in-memory limiter if unreachable) |
+| `TAVILY_API_KEY` | Optional Tavily API key enabling web augmentation on recency-flagged queries |
+| `USE_LOCAL_FILES` | `true` stores uploads on local disk; `false` uses Azure Blob Storage |
+| `AZURE_STORAGE_CONNECTION_STRING` | Optional Azure Blob Storage connection string |
 
 ### Frontend (`frontend/.env`)
 
 | Variable | Description |
 |---|---|
-| `VITE_API_BASE_URL` | Backend URL (default: http://localhost:8000) |
+| `VITE_API_BASE_URL` | Backend base URL (default in dev: `http://localhost:8000`) |
 
-`VITE_API_BASE_URL` is also read server-side by [backend/app/api/cases.py](backend/app/api/cases.py) when it builds the PDF streaming URL, so set it in the backend environment too if the API is not served from the same origin as the client.
+---
 
-## RAG Metrics & Evaluation
+## Testing & Verification
 
-Retrieval was measured on the running index (Qdrant collection `legal_corpus_hybrid`, 1,162,730 chunks from 46,865 judgments), on 2026-11-05. The sample is 192 judgments drawn deterministically from PostgreSQL by a salted hash of the filename (salt `20261105`), each queried three ways — a 400-character excerpt, a case-title question, and one sentence — for 576 queries per configuration. The three configurations are dense-only, sparse-only (BM25), and hybrid (both fused with Reciprocal Rank Fusion); they differ only in the query body sent to Qdrant, so the comparison is controlled. Document-level Hit@k, with the best chunk kept per judgment and the top five distinct judgments checked.
+Unit tests run via `pytest` in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) using mocked DB/LLM/Qdrant clients (no external services required):
 
-Fusion of the lexical list over the dense baseline was the decisive change. Averaged over the three query types, Hit@5 went from 18.4% dense-only to 58.7% hybrid — a 3.19× gain, and 232 more of the 576 questions answered inside the top five, with no overlap between the 95% Wilson intervals at any of the nine cells. Per type: excerpts 29.2% → **78.1%**, single sentences 21.4% → 72.4%, case titles 4.7% → 25.5%. Sparse-only on its own reaches 59.0% and ranks better at the head of the list (MRR 0.546 vs 0.446), which is where the citation for an answer is drawn from. Median warm latency is 100 ms for dense and hybrid against 8–13 ms for sparse, and 95th percentiles stay under 160 ms.
+```bash
+cd backend
+python -m pytest tests/
+```
 
-The sampled judgment list, the per-query hit log, the latency report and the measurement scripts are committed, so every figure can be recomputed: `analyze_eval_report.py` reproduces all of them from the hit log alone, with no re-run. Only the 46k PDF corpus and a running index are needed to re-run the harness itself. Full numbers with confidence intervals are in **[docs/rag_metrics.md](docs/rag_metrics.md)**.
+To recompute all reported RAG evaluation metrics from the committed hit log without running Qdrant:
+
+```bash
+cd backend
+python scripts/hybrid/analyze_eval_report.py
+```
+
+---
+
+## Project Structure
+
+```text
+LexFind/
+├── .github/workflows/ci.yml            # GitHub Actions pytest pipeline
+├── docker-compose.yml                  # qdrant, db, rabbitmq, redis, migrate, api, celery_worker
+├── backend/
+│   ├── alembic/                        # Schema migrations (0001–0005)
+│   ├── app/
+│   │   ├── agents/                     # 14-node LangGraph state machine & nodes
+│   │   ├── api/                        # Auth, sessions (SSE), documents, search, cases routers
+│   │   ├── core/                       # Groq clients, Redis/memory rate limiter, exception handlers
+│   │   ├── db/                         # SQLAlchemy models, CRUD repositories, sessions
+│   │   ├── schemas/                    # Pydantic request/response schemas
+│   │   ├── services/                   # Qdrant hybrid search, embeddings, PDF processing, storage
+│   │   ├── workers/                    # Celery app & async PDF ingestion task
+│   │   └── main.py                     # FastAPI app factory
+│   ├── scripts/
+│   │   ├── hybrid/                     # Hybrid collection setup, ingestor, eval & latency harnesses
+│   │   ├── qdrant_ingestion/           # Section-aware chunker, metadata extractor, GPU embedder
+│   │   └── faiss_ingestion/            # Historical FAISS prototype scripts
+│   ├── tests/                          # Unit tests (classifier, graph, access control, search, config)
+│   ├── Dockerfile
+│   └── requirements.txt
+├── frontend/
+│   └── src/
+│       ├── components/                 # Navigation, Footer, ProtectedRoute
+│       ├── config/apiClient.js         # REST & SSE API wrappers
+│       ├── context/AuthContext.jsx     # JWT auth state
+│       └── pages/                      # Landing, Search, Assistant, Login
+└── docs/                               # Technical documentation & eval reports
+```
+
+---
 
 ## Documentation
 
-Detailed technical documentation is available in the `docs/` directory:
-
-- [System Overview & Architecture](docs/overview.md)
-- [Setup & Installation](docs/setup_and_installation.md)
-- [Local Demo Script (for evaluations)](docs/demo_script.md)
-- [Data Flows & API Design](docs/data_flows.md)
-- [LangGraph Agent Orchestrator](docs/agent.md)
-- [Database Schema & Migrations](docs/database.md)
+- [System Overview](docs/overview.md)
+- [LangGraph Agent Architecture](docs/agent.md)
+- [Database Schema & Vector Stores](docs/database.md)
+- [End-to-End Data Flows](docs/data_flows.md)
 - [API Reference](docs/api_reference.md)
-- [RAG Search Accuracy Metrics](docs/rag_metrics.md)
+- [RAG Search Evaluation & Methodology](docs/rag_metrics.md)
+- [Setup & Installation](docs/setup_and_installation.md)
+- [Local Demo Script](docs/demo_script.md)
