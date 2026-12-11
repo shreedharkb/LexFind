@@ -150,6 +150,7 @@ celery -A app.workers.celery_app worker --loglevel=info -Q lexfind_documents
 
 ---
 
+<<<<<<< HEAD
 ## Testing & Verification
 
 Unit tests run via `pytest` in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) using mocked DB/LLM/Qdrant clients (no external services required):
@@ -203,6 +204,8 @@ LexFind/
 
 ---
 
+=======
+>>>>>>> d6e1707f245a57f0ff2c4c2a95e4617bee3308bb
 ## Documentation
 
 - [System Overview](docs/overview.md)
